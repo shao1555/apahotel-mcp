@@ -294,7 +294,12 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
         await Throttle.WaitAsync(ct);
         try
         {
-            using var res = await Http.SendAsync(req, ct);
+            var http = Http;
+            var requestHost = (req.RequestUri!.IsAbsoluteUri ? req.RequestUri : new Uri(http.BaseAddress!, req.RequestUri)).Host;
+            using var res = await http.SendAsync(req, ct);
+            // 混雑時は Queue-it の待合室（別ホスト）に転送される。そのページを読むと「部屋が 0 件」=満室と誤認するのでエラーにする
+            if (res.RequestMessage?.RequestUri is { } finalUri && finalUri.Host != requestHost)
+                throw new McpException($"アパホテルのサイトが混雑しており、待合室（{finalUri.Host}）に転送されました。時間をおいて再試行するか、公式サイトで確認してください。");
             if (res.StatusCode == HttpStatusCode.Forbidden)
                 throw new McpException("アパホテルのサイトにアクセスを拒否されました (403)。時間をおいて再試行してください。");
             if (!res.IsSuccessStatusCode)
