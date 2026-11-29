@@ -54,9 +54,8 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
         結果を利用者に示すときは reserve_url（日程・泊数・人数・部屋を指定済みの予約画面）と
         calendar_url（公式サイトの料金カレンダー）をリンクとして添えること。
         部屋タイプ名の付け方はホテルごとに異なり、名前から広さやベッドを推測してはいけない。
-        1 室 2 名以上のときは bed_count・bed_width_cm・room_size_sqm と room_note を利用者に示すこと。
-        最安の部屋は 2 名で 1 台のベッドを共有する狭い部屋であることが多いので、
-        ベッドを分けたい・広さが欲しい場合は all_plans=true で部屋の仕様を比べること。
+        1 室 2 名以上のときは、2 名で 1 台のベッドを共有する狭い部屋が最安になることが多い。
+        利用者に勧める前に get_room_types でベッド数・ベッド幅・広さなど部屋の条件を確認すること。
         """)]
     public async Task<object> GetHotelPrices(
         [Description("hotel_id（search_hotels の結果）またはホテル名の一部")] string hotel,
@@ -71,15 +70,15 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
         var stay = ValidateStay(checkin, nights, adults, rooms);
         var mealType = MealTypeExtensions.Parse(meal);
         var h = await catalog.ResolveAsync(hotel, ct);
-        var (prices, specs) = await FetchPricesAsync(h, stay, mealType, ct);
+        var prices = await FetchPricesAsync(h, stay, mealType, ct);
 
         return new
         {
             hotel = ToSummary(h),
             stay = StayInfo(stay, mealType),
             available = prices.Count > 0,
-            cheapest = prices.Count > 0 ? ToPrice(h, prices[0], stay, specs) : null,
-            options = all_plans ? prices.Select(p => ToPrice(h, p, stay, specs)) : null,
+            cheapest = prices.Count > 0 ? ToPrice(h, prices[0], stay) : null,
+            options = all_plans ? prices.Select(p => ToPrice(h, p, stay)) : null,
             note = prices.Count == 0 ? "指定条件で予約可能な部屋がありません（満室または販売期間外）。" : null,
         };
     }
@@ -106,7 +105,6 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
         var h = await catalog.ResolveAsync(hotel, ct);
         var econ = await catalog.GetEconHotelIdAsync(h, ct);
         var all = await client.GetRoomTypesAsync(h, econ, stay.CheckIn, stay.Nights, stay.Adults, ct);
-        if (all.Count > 0) await catalog.RememberRoomSpecsAsync(econ, all.Select(o => o.Spec), ct);
 
         var offers = all;
         if (room_type_id is { } rid)
@@ -169,9 +167,9 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
         既定では素泊まりプランの最安部屋で比較する。1 軒ごとに公式サイトへ問い合わせるため、対象ホテル数は max_hotels までに絞ること。
         結果を利用者に示すときは各ホテルの reserve_url（予約画面）と calendar_url（料金カレンダー）をリンクとして添えること。
         部屋タイプ名の付け方はホテルごとに異なり、名前から広さやベッドを推測してはいけない。
-        1 室 2 名以上のときは bed_count・bed_width_cm・room_size_sqm と room_note を利用者に示すこと。
-        最安の部屋は 2 名で 1 台のベッドを共有する狭い部屋であることが多く、ホテル間の比較は同じ条件の部屋どうしとは限らない。
-        ベッドを分けたい・広さが欲しい場合は、候補のホテルを get_hotel_prices（all_plans=true）で確認すること。
+        1 室 2 名以上のときは、2 名で 1 台のベッドを共有する狭い部屋が最安になることが多く、
+        ホテル間の比較が同じ条件の部屋どうしとは限らない。
+        利用者に勧める前に、候補のホテルについて get_room_types でベッド数・ベッド幅・広さなど部屋の条件を確認すること。
         """)]
     public async Task<object> SearchVacancies(
         [Description("チェックイン日 (YYYY-MM-DD)")] string checkin,
@@ -199,13 +197,13 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
         {
             try
             {
-                var (prices, specs) = await FetchPricesAsync(h, stay, mealType, ct);
-                return (Hotel: h, Cheapest: prices.FirstOrDefault(), Specs: specs, Error: (string?)null);
+                var prices = await FetchPricesAsync(h, stay, mealType, ct);
+                return (Hotel: h, Cheapest: prices.FirstOrDefault(), Error: (string?)null);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 logger.LogWarning(ex, "{Hotel} の取得に失敗", h.Name);
-                return (Hotel: h, Cheapest: (PlanRoomPrice?)null, Specs: (IReadOnlyDictionary<int, RoomSpec>)new Dictionary<int, RoomSpec>(), Error: ex.Message);
+                return (Hotel: h, Cheapest: (PlanRoomPrice?)null, Error: ex.Message);
             }
         }));
 
@@ -221,7 +219,7 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
                     hotel_id = r.Hotel.HotelId,
                     name = r.Hotel.Name,
                     address = r.Hotel.Address,
-                    cheapest = ToPrice(r.Hotel, r.Cheapest!, stay, r.Specs),
+                    cheapest = ToPrice(r.Hotel, r.Cheapest!, stay),
                 }),
             sold_out = results
                 .Where(r => r.Cheapest is null && r.Error is null)
@@ -300,18 +298,12 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
 
     private sealed record Stay(DateOnly CheckIn, int Nights, int Adults, int Rooms);
 
-    private async Task<(List<PlanRoomPrice> Prices, IReadOnlyDictionary<int, RoomSpec> Specs)> FetchPricesAsync(
-        Hotel h, Stay stay, MealType meal, CancellationToken ct)
+    private async Task<List<PlanRoomPrice>> FetchPricesAsync(Hotel h, Stay stay, MealType meal, CancellationToken ct)
     {
         var econ = await catalog.GetEconHotelIdAsync(h, ct);
-        var raw = await client.GetPlanListAsync(h, econ, stay.CheckIn, stay.Nights, stay.Adults, stay.Rooms, meal, ct);
+        var prices = await client.GetPlanListAsync(h, econ, stay.CheckIn, stay.Nights, stay.Adults, stay.Rooms, meal, ct);
         // 同額ならサイトの表示順（基本プランが先頭）を優先する
-        var prices = raw.Select((p, i) => (p, i)).OrderBy(x => x.p.TotalPrice).ThenBy(x => x.i).Select(x => x.p).ToList();
-        var specs = prices.Count == 0
-            ? new Dictionary<int, RoomSpec>()
-            : await catalog.GetRoomSpecsAsync(h, econ, stay.CheckIn, stay.Nights, stay.Adults,
-                prices.Select(p => p.RoomTypeId).Distinct(), ct);
-        return (prices, specs);
+        return prices.Select((p, i) => (p, i)).OrderBy(x => x.p.TotalPrice).ThenBy(x => x.i).Select(x => x.p).ToList();
     }
 
     private static Stay ValidateStay(string checkin, int nights, int adults, int rooms)
@@ -367,40 +359,29 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
     private static string CalendarUrl(Hotel h, int planId) =>
         $"{h.Url.TrimEnd('/')}/calendar/?target=1&planid={planId}";
 
-    private static object ToPrice(Hotel h, PlanRoomPrice p, Stay s, IReadOnlyDictionary<int, RoomSpec> specs)
+    private static object ToPrice(Hotel h, PlanRoomPrice p, Stay s) => new
     {
-        var spec = specs.GetValueOrDefault(p.RoomTypeId);
-        return new
-        {
-            plan_id = p.PlanId,
-            plan_name = p.PlanName,
-            room_type_id = p.RoomTypeId,
-            room_type = p.RoomTypeName,
-            bed_count = spec?.BedCount,
-            bed_width_cm = spec?.BedWidthCm,
-            room_size_sqm = spec?.SizeSqm,
-            capacity = spec?.Capacity,
-            room_note = RoomNote(p.RoomTypeName, spec, s.Adults),
-            total_price = p.TotalPrice,
-            price_per_night = (int)Math.Round((double)p.TotalPrice / s.Nights),
-            currency = "JPY",
-            reserve_url = p.ReserveUrl,
-            calendar_url = CalendarUrl(h, p.PlanId),
-            calendar_note = "料金カレンダーは 1 名・当月・1 泊の表示で開く。泊数・人数・月はページ上で変更する。",
-        };
-    }
+        plan_id = p.PlanId,
+        plan_name = p.PlanName,
+        room_type_id = p.RoomTypeId,
+        room_type = p.RoomTypeName,
+        total_price = p.TotalPrice,
+        price_per_night = (int)Math.Round((double)p.TotalPrice / s.Nights),
+        currency = "JPY",
+        reserve_url = p.ReserveUrl,
+        calendar_url = CalendarUrl(h, p.PlanId),
+        calendar_note = "料金カレンダーは 1 名・当月・1 泊の表示で開く。泊数・人数・月はページ上で変更する。",
+    };
 
     /// <summary>
     /// 部屋タイプ名の付け方（ダブル・スタンダード・スーペリア・コージー等）はホテルごとにばらばらで、
     /// 名前から広さやベッドは判断できない。サイトから取った仕様だけを根拠に注記する。
     /// 例外はコネクトルームで、サイト上は 1 部屋のように表示されるが実際はシングル 2 部屋をつないだもの。
     /// </summary>
-    private static string? RoomNote(string roomTypeName, RoomSpec? spec, int adults)
+    private static string? RoomNote(string roomTypeName, RoomSpec spec, int adults)
     {
         if (roomTypeName.Contains("コネクト", StringComparison.Ordinal))
             return "シングル 2 部屋をつないだ客室。広さとベッド数は 2 部屋の合計で、1 つの広い部屋ではない。";
-        if (spec is null)
-            return adults >= 2 ? "部屋の広さとベッド数を取得できなかった。部屋タイプ名から推測せず、公式サイトで確認すること。" : null;
         if (spec.BedCount is { } beds && beds < adults)
         {
             var width = spec.BedWidthCm is { } w ? $"幅 {w}cm の" : "";
