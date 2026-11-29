@@ -25,6 +25,17 @@ public sealed record PlanRoomPrice(
     int TotalPrice,
     string ReserveUrl);
 
+/// <summary>
+/// get_roomtypelist.jsp の 1 部屋タイプ分の仕様。表記はホテルごとにばらつくため、読み取れない項目は null。
+/// </summary>
+public sealed record RoomSpec(
+    int RoomTypeId,
+    string Name,
+    int? BedCount,
+    int? BedWidthCm,
+    decimal? SizeSqm,
+    string? Capacity);
+
 /// <summary>カレンダーの 1 日分。</summary>
 public sealed record CalendarDay(
     string Date,

@@ -110,6 +110,56 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
         return results;
     }
 
+    /// <summary>
+    /// ホテル詳細ページの「部屋タイプから探す」が使う一覧から、部屋タイプごとのベッド数・ベッド幅・広さ・定員を取得する。
+    /// 指定日程で予約可能な部屋タイプだけが返る。
+    /// </summary>
+    public async Task<IReadOnlyList<RoomSpec>> GetRoomSpecsAsync(
+        Hotel hotel, int econHotelId, DateOnly checkIn, int nights, int adults, CancellationToken ct)
+    {
+        var form = new Dictionary<string, string>
+        {
+            ["hotelId"] = hotel.HotelId.ToString(CultureInfo.InvariantCulture),
+            ["hotelNo"] = hotel.HotelNo.ToString(CultureInfo.InvariantCulture),
+            ["eHotelId"] = econHotelId.ToString(CultureInfo.InvariantCulture),
+            ["checkin"] = checkIn.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["checkout"] = checkIn.AddDays(nights).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["stayCount"] = nights.ToString(CultureInfo.InvariantCulture),
+            ["peopleCount"] = adults.ToString(CultureInfo.InvariantCulture),
+            ["children1"] = "", ["children2"] = "", ["children3"] = "",
+            ["children4"] = "", ["children5"] = "", ["children6"] = "",
+            ["roomType"] = "",
+            ["langCode"] = "ja_jp",
+        };
+        return ParseRoomSpecs(await PostFormStringAsync("apacustom/get_roomtypelist.jsp", form, ct));
+    }
+
+    internal static IReadOnlyList<RoomSpec> ParseRoomSpecs(string html)
+    {
+        var doc = Parser.ParseDocument(html);
+        var results = new List<RoomSpec>();
+        foreach (var item in doc.QuerySelectorAll(".js-roomtypeItem"))
+        {
+            // 部屋タイプ ID は各プランのラジオボタンの data-room にだけ載っている（get_planlist.jsp の room_type と同じ値）
+            if (!int.TryParse(item.QuerySelector("input.js-planItem[data-room]")?.GetAttribute("data-room"),
+                    CultureInfo.InvariantCulture, out var typeId)) continue;
+
+            var texts = item.QuerySelectorAll("[class$='__infoList__item__text']").Select(e => Clean(e.TextContent)).ToList();
+            int? bedCount = null, bedWidth = null;
+            decimal? size = null;
+            string? capacity = null;
+            foreach (var t in texts)
+            {
+                if (BedCountRegex().Match(t) is { Success: true } bc) bedCount = int.Parse(bc.Groups[1].Value, CultureInfo.InvariantCulture);
+                else if (BedWidthRegex().Match(t) is { Success: true } bw) bedWidth = int.Parse(bw.Groups[1].Value, CultureInfo.InvariantCulture);
+                else if (SizeRegex().Match(t) is { Success: true } sz) size = decimal.Parse(sz.Groups[1].Value, CultureInfo.InvariantCulture);
+                else if (CapacityRegex().IsMatch(t)) capacity = t.Replace(" ", "");
+            }
+            results.Add(new RoomSpec(typeId, Clean(item.QuerySelector(".js-itemTitle")?.TextContent), bedCount, bedWidth, size, capacity));
+        }
+        return results;
+    }
+
     /// <summary>ホテルの販売中プランと、プランごとの部屋タイプ一覧。</summary>
     public async Task<IReadOnlyList<(int PlanId, string PlanName, IReadOnlyList<(int TypeId, string TypeName)> RoomTypes)>>
         GetPlanMasterAsync(int econHotelId, int adults, CancellationToken ct)
@@ -230,4 +280,16 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespaceRegex();
+
+    [GeneratedRegex(@"^ベッド数\s*(\d+)\s*台")]
+    private static partial Regex BedCountRegex();
+
+    [GeneratedRegex(@"^ベッド幅\s*(\d+)\s*cm")]
+    private static partial Regex BedWidthRegex();
+
+    [GeneratedRegex(@"^(\d+(?:\.\d+)?)\s*(?:平米|㎡|m²)$")]
+    private static partial Regex SizeRegex();
+
+    [GeneratedRegex(@"^\d+\s*(?:[～〜~-]\s*\d+\s*)?名$")]
+    private static partial Regex CapacityRegex();
 }

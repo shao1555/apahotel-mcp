@@ -59,6 +59,7 @@ command = "/absolute/path/to/apahotel-mcp/dist/apahotel-mcp"
 | ホテルマスタ | `GET /json/hotel.json`（24 時間キャッシュ） |
 | 予約システム側のホテル ID（`econ_hotel_id`） | ホテル詳細ページの HTML から取得し、ファイルに永続キャッシュ |
 | 指定日程の全プラン × 部屋タイプの合計料金 | `POST /apacustom/get_planlist.jsp`（HTML） |
+| 部屋タイプごとのベッド数・ベッド幅・広さ・定員 | `POST /apacustom/get_roomtypelist.jsp`（HTML、7 日間キャッシュ） |
 | 月間カレンダー（大人 1 名 1 泊あたりの料金と空室数） | `POST /apacustom/apa_hotel_calendar_json.jsp` |
 
 キャッシュは `~/.cache/apahotel-mcp/` に保存する（`XDG_CACHE_HOME` を設定していればそちらに保存する）。

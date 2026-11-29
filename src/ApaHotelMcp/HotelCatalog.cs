@@ -23,6 +23,8 @@ public sealed class HotelCatalog(ApaClient client, ILogger<HotelCatalog> logger)
         "apahotel-mcp");
     private static readonly string MasterCachePath = Path.Combine(CacheDir, "hotel.json");
     private static readonly string EconIdCachePath = Path.Combine(CacheDir, "econ-ids.json");
+    private static readonly string RoomSpecCachePath = Path.Combine(CacheDir, "room-specs.json");
+    private static readonly TimeSpan RoomSpecTtl = TimeSpan.FromDays(7);
 
     private readonly SemaphoreSlim _loadLock = new(1);
     private IReadOnlyList<Hotel>? _hotels;
@@ -192,6 +194,81 @@ public sealed class HotelCatalog(ApaClient client, ILogger<HotelCatalog> logger)
         finally
         {
             _saveLock.Release();
+        }
+    }
+
+    private sealed record HotelRoomSpecs(DateTimeOffset FetchedAt, Dictionary<int, RoomSpec> Rooms);
+
+    private ConcurrentDictionary<int, HotelRoomSpecs>? _roomSpecs;
+    private readonly SemaphoreSlim _roomSpecLock = new(1);
+
+    /// <summary>
+    /// 部屋タイプ ID → 仕様。neededTypeIds がキャッシュに揃っていて TTL 内ならサイトに問い合わせない。
+    /// 部屋タイプ一覧は予約可能な部屋しか返さないので、料金を取ったときと同じ日程・人数で問い合わせる。
+    /// 取得に失敗しても料金の取得自体は止めず、手元にある分だけを返す。
+    /// </summary>
+    public async Task<IReadOnlyDictionary<int, RoomSpec>> GetRoomSpecsAsync(
+        Hotel hotel, int econHotelId, DateOnly checkIn, int nights, int adults, IEnumerable<int> neededTypeIds, CancellationToken ct)
+    {
+        var all = await LoadRoomSpecsAsync(ct);
+        all.TryGetValue(econHotelId, out var cached);
+        if (cached is not null && DateTimeOffset.UtcNow - cached.FetchedAt < RoomSpecTtl && neededTypeIds.All(cached.Rooms.ContainsKey))
+            return cached.Rooms;
+
+        IReadOnlyList<RoomSpec> fetched;
+        try
+        {
+            fetched = await client.GetRoomSpecsAsync(hotel, econHotelId, checkIn, nights, adults, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "{Hotel} の部屋タイプ一覧を取得できませんでした", hotel.Name);
+            return cached?.Rooms ?? new Dictionary<int, RoomSpec>();
+        }
+        if (fetched.Count == 0)
+            logger.LogWarning("{Hotel} の部屋タイプ一覧から部屋の仕様を読み取れませんでした", hotel.Name);
+
+        // 日程によって返る部屋タイプが変わるため、以前に取れた部屋タイプは残したまま上書きする
+        var rooms = cached is null ? new Dictionary<int, RoomSpec>() : new Dictionary<int, RoomSpec>(cached.Rooms);
+        foreach (var r in fetched) rooms[r.RoomTypeId] = r;
+        all[econHotelId] = new HotelRoomSpecs(DateTimeOffset.UtcNow, rooms);
+        await SaveRoomSpecsAsync(all, ct);
+        return rooms;
+    }
+
+    private async Task<ConcurrentDictionary<int, HotelRoomSpecs>> LoadRoomSpecsAsync(CancellationToken ct)
+    {
+        if (_roomSpecs is not null) return _roomSpecs;
+        var dict = new ConcurrentDictionary<int, HotelRoomSpecs>();
+        if (File.Exists(RoomSpecCachePath))
+        {
+            try
+            {
+                await using var fs = File.OpenRead(RoomSpecCachePath);
+                var saved = await JsonSerializer.DeserializeAsync<Dictionary<int, HotelRoomSpecs>>(fs, cancellationToken: ct);
+                foreach (var (k, v) in saved ?? []) dict[k] = v;
+            }
+            catch (JsonException ex)
+            {
+                logger.LogWarning(ex, "部屋仕様のキャッシュが壊れているため破棄します");
+            }
+        }
+        return _roomSpecs ??= dict;
+    }
+
+    private async Task SaveRoomSpecsAsync(ConcurrentDictionary<int, HotelRoomSpecs> specs, CancellationToken ct)
+    {
+        await _roomSpecLock.WaitAsync(ct);
+        try
+        {
+            Directory.CreateDirectory(CacheDir);
+            var tmp = RoomSpecCachePath + ".tmp";
+            await File.WriteAllTextAsync(tmp, JsonSerializer.Serialize(new SortedDictionary<int, HotelRoomSpecs>(specs)), ct);
+            File.Move(tmp, RoomSpecCachePath, overwrite: true);
+        }
+        finally
+        {
+            _roomSpecLock.Release();
         }
     }
 
