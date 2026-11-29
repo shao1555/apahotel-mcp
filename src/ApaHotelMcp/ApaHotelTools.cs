@@ -90,20 +90,33 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
         設備や眺望・選べるプランと料金（税込・1 室・全泊の合計）つきで返す。公式サイトの部屋タイプページと同じ内容。
         満室や販売期間外の部屋タイプは含まれず、ホテルの全客室の一覧ではない。人数を変えると別の部屋タイプが返ることがある。
         部屋タイプ名の付け方はホテルごとに異なり、名前から広さやベッドを推測してはいけない。
-        結果を利用者に示すときは、各プランの reserve_url（予約画面）をリンクとして添えること。
+        既定では部屋ごとに最安のプランだけを返す。特定の部屋のプラン一覧は room_type_id を指定して取得する。
+        結果を利用者に示すときは reserve_url（予約画面）をリンクとして添えること。
         """)]
     public async Task<object> GetRoomTypes(
         [Description("hotel_id（search_hotels の結果）またはホテル名の一部")] string hotel,
         [Description("チェックイン日 (YYYY-MM-DD)")] string checkin,
         [Description("泊数 (1-14, 30)")] int nights = 1,
         [Description("1 室あたりの大人の人数 (1-6)")] int adults = 1,
+        [Description("指定するとその部屋タイプだけを、選べるプランの一覧つきで返す（room_type_id は省略時の結果を参照）")] int? room_type_id = null,
+        [Description("true なら全部屋タイプについてプランの一覧を含める（出力が長くなる）")] bool include_plans = false,
         CancellationToken ct = default)
     {
         var stay = ValidateStay(checkin, nights, adults, 1);
         var h = await catalog.ResolveAsync(hotel, ct);
         var econ = await catalog.GetEconHotelIdAsync(h, ct);
-        var offers = await client.GetRoomTypesAsync(h, econ, stay.CheckIn, stay.Nights, stay.Adults, ct);
-        if (offers.Count > 0) await catalog.RememberRoomSpecsAsync(econ, offers.Select(o => o.Spec), ct);
+        var all = await client.GetRoomTypesAsync(h, econ, stay.CheckIn, stay.Nights, stay.Adults, ct);
+        if (all.Count > 0) await catalog.RememberRoomSpecsAsync(econ, all.Select(o => o.Spec), ct);
+
+        var offers = all;
+        if (room_type_id is { } rid)
+        {
+            offers = all.Where(o => o.Spec.RoomTypeId == rid).ToList();
+            if (offers.Count == 0)
+                throw new McpException($"room_type_id={rid} はこの日程・人数では予約できません（満室・販売期間外、または人数違いの部屋タイプ）。予約できる部屋タイプ: " +
+                    string.Join(", ", all.Select(o => $"{o.Spec.RoomTypeId}={o.Spec.Name}")));
+        }
+        var withPlans = include_plans || room_type_id is not null;
 
         return new
         {
@@ -119,28 +132,36 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
             note = offers.Count == 0
                 ? "指定条件で予約可能な部屋がありません（満室または販売期間外）。"
                 : "料金は 1 室・全泊の合計（税込、会員割引なし）。満室・販売期間外の部屋タイプは含まれない。",
-            room_types = offers.Select(o => new
+            room_types = offers.Select(o =>
             {
-                room_type_id = o.Spec.RoomTypeId,
-                room_type = o.Spec.Name,
-                bed_count = o.Spec.BedCount,
-                bed_width_cm = o.Spec.BedWidthCm,
-                room_size_sqm = o.Spec.SizeSqm,
-                capacity = o.Spec.Capacity,
-                room_note = RoomNote(o.Spec.Name, o.Spec, stay.Adults),
-                features = o.Features,
-                cheapest_price = o.Plans.Min(p => p.TotalPrice),
-                plans = o.Plans.Select(p => new
+                // 同額ならサイトの表示順（基本プランが先頭）を優先する
+                var cheapest = o.Plans.Where(p => p.TotalPrice is not null).MinBy(p => p.TotalPrice);
+                return new
                 {
-                    plan_id = p.PlanId,
-                    plan_name = p.PlanName,
-                    check_in = p.CheckIn,
-                    total_price = p.TotalPrice,
-                    reserve_url = p.ReserveUrl,
-                }),
+                    room_type_id = o.Spec.RoomTypeId,
+                    room_type = o.Spec.Name,
+                    bed_count = o.Spec.BedCount,
+                    bed_width_cm = o.Spec.BedWidthCm,
+                    room_size_sqm = o.Spec.SizeSqm,
+                    capacity = o.Spec.Capacity,
+                    room_note = RoomNote(o.Spec.Name, o.Spec, stay.Adults),
+                    features = o.Features,
+                    plan_count = o.Plans.Count,
+                    cheapest = cheapest is null ? null : ToRoomPlan(cheapest),
+                    plans = withPlans ? o.Plans.Select(ToRoomPlan) : null,
+                };
             }),
         };
     }
+
+    private static object ToRoomPlan(RoomPlanOffer p) => new
+    {
+        plan_id = p.PlanId,
+        plan_name = p.PlanName,
+        check_in = p.CheckIn,
+        total_price = p.TotalPrice,
+        reserve_url = p.ReserveUrl,
+    };
 
     [McpServerTool(Name = "search_vacancies", ReadOnly = true, Idempotent = true)]
     [Description("""
