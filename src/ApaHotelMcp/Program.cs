@@ -20,9 +20,9 @@ builder.Services
         http.Timeout = TimeSpan.FromSeconds(30);
         // Akamai は素の HttpClient の既定ヘッダを弾くため、ブラウザ相当のヘッダを付ける
         http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent",
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36");
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36");
         http.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "ja,en;q=0.9");
-        http.DefaultRequestHeaders.TryAddWithoutValidation("sec-ch-ua", "\"Chromium\";v=\"141\", \"Not?A_Brand\";v=\"8\"");
+        http.DefaultRequestHeaders.TryAddWithoutValidation("sec-ch-ua", "\"Chromium\";v=\"159\", \"Not?A_Brand\";v=\"8\"");
         http.DefaultRequestHeaders.TryAddWithoutValidation("sec-ch-ua-mobile", "?0");
         http.DefaultRequestHeaders.TryAddWithoutValidation("sec-ch-ua-platform", "\"macOS\"");
     })
