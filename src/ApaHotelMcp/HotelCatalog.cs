@@ -215,10 +215,10 @@ public sealed class HotelCatalog(ApaClient client, ILogger<HotelCatalog> logger)
         if (cached is not null && DateTimeOffset.UtcNow - cached.FetchedAt < RoomSpecTtl && neededTypeIds.All(cached.Rooms.ContainsKey))
             return cached.Rooms;
 
-        IReadOnlyList<RoomSpec> fetched;
+        IReadOnlyList<RoomTypeOffer> fetched;
         try
         {
-            fetched = await client.GetRoomSpecsAsync(hotel, econHotelId, checkIn, nights, adults, ct);
+            fetched = await client.GetRoomTypesAsync(hotel, econHotelId, checkIn, nights, adults, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -228,9 +228,18 @@ public sealed class HotelCatalog(ApaClient client, ILogger<HotelCatalog> logger)
         if (fetched.Count == 0)
             logger.LogWarning("{Hotel} の部屋タイプ一覧から部屋の仕様を読み取れませんでした", hotel.Name);
 
-        // 日程によって返る部屋タイプが変わるため、以前に取れた部屋タイプは残したまま上書きする
+        return await RememberRoomSpecsAsync(econHotelId, fetched.Select(o => o.Spec), ct);
+    }
+
+    /// <summary>
+    /// 取得した部屋仕様をキャッシュに足す。日程によって返る部屋タイプが変わるため、以前に取れた部屋タイプは残したまま上書きする。
+    /// </summary>
+    public async Task<IReadOnlyDictionary<int, RoomSpec>> RememberRoomSpecsAsync(int econHotelId, IEnumerable<RoomSpec> specs, CancellationToken ct)
+    {
+        var all = await LoadRoomSpecsAsync(ct);
+        all.TryGetValue(econHotelId, out var cached);
         var rooms = cached is null ? new Dictionary<int, RoomSpec>() : new Dictionary<int, RoomSpec>(cached.Rooms);
-        foreach (var r in fetched) rooms[r.RoomTypeId] = r;
+        foreach (var r in specs) rooms[r.RoomTypeId] = r;
         all[econHotelId] = new HotelRoomSpecs(DateTimeOffset.UtcNow, rooms);
         await SaveRoomSpecsAsync(all, ct);
         return rooms;

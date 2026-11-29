@@ -111,10 +111,10 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
     }
 
     /// <summary>
-    /// ホテル詳細ページの「部屋タイプから探す」が使う一覧から、部屋タイプごとのベッド数・ベッド幅・広さ・定員を取得する。
-    /// 指定日程で予約可能な部屋タイプだけが返る。
+    /// ホテルの部屋タイプページ（/roomtype/）が使う一覧から、部屋タイプごとの仕様・設備・選べるプランと料金を取得する。
+    /// 指定した日程・人数で予約可能な部屋タイプだけが返り、ホテルの全客室の一覧ではない。
     /// </summary>
-    public async Task<IReadOnlyList<RoomSpec>> GetRoomSpecsAsync(
+    public async Task<IReadOnlyList<RoomTypeOffer>> GetRoomTypesAsync(
         Hotel hotel, int econHotelId, DateOnly checkIn, int nights, int adults, CancellationToken ct)
     {
         var form = new Dictionary<string, string>
@@ -131,33 +131,67 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
             ["roomType"] = "",
             ["langCode"] = "ja_jp",
         };
-        return ParseRoomSpecs(await PostFormStringAsync("apacustom/get_roomtypelist.jsp", form, ct));
+        return ParseRoomTypes(await PostFormStringAsync("apacustom/get_roomtypelist.jsp", form, ct));
     }
 
-    internal static IReadOnlyList<RoomSpec> ParseRoomSpecs(string html)
+    internal static IReadOnlyList<RoomTypeOffer> ParseRoomTypes(string html)
     {
         var doc = Parser.ParseDocument(html);
-        var results = new List<RoomSpec>();
+        var results = new List<RoomTypeOffer>();
         foreach (var item in doc.QuerySelectorAll(".js-roomtypeItem"))
         {
             // 部屋タイプ ID は各プランのラジオボタンの data-room にだけ載っている（get_planlist.jsp の room_type と同じ値）
             if (!int.TryParse(item.QuerySelector("input.js-planItem[data-room]")?.GetAttribute("data-room"),
                     CultureInfo.InvariantCulture, out var typeId)) continue;
 
-            var texts = item.QuerySelectorAll("[class$='__infoList__item__text']").Select(e => Clean(e.TextContent)).ToList();
             int? bedCount = null, bedWidth = null;
             decimal? size = null;
             string? capacity = null;
-            foreach (var t in texts)
+            var features = new List<string>();
+            foreach (var t in item.QuerySelectorAll("[class$='__infoList__item__text']").Select(e => Clean(e.TextContent)))
             {
                 if (BedCountRegex().Match(t) is { Success: true } bc) bedCount = int.Parse(bc.Groups[1].Value, CultureInfo.InvariantCulture);
                 else if (BedWidthRegex().Match(t) is { Success: true } bw) bedWidth = int.Parse(bw.Groups[1].Value, CultureInfo.InvariantCulture);
                 else if (SizeRegex().Match(t) is { Success: true } sz) size = decimal.Parse(sz.Groups[1].Value, CultureInfo.InvariantCulture);
                 else if (CapacityRegex().IsMatch(t)) capacity = t.Replace(" ", "");
+                else if (t.Length > 0) features.Add(t);
             }
-            results.Add(new RoomSpec(typeId, Clean(item.QuerySelector(".js-itemTitle")?.TextContent), bedCount, bedWidth, size, capacity));
+            var spec = new RoomSpec(typeId, Clean(item.QuerySelector(".js-itemTitle")?.TextContent), bedCount, bedWidth, size, capacity);
+            results.Add(new RoomTypeOffer(spec, features, ParseRoomPlans(item)));
         }
         return results;
+    }
+
+    private static List<RoomPlanOffer> ParseRoomPlans(AngleSharp.Dom.IElement item)
+    {
+        // 予約ボタンのフォームに日程・人数・部屋タイプが入っていて、JS が選んだプランの plan_id を足して送信する
+        var form = item.QuerySelector("form[name='reservation_form']");
+        var action = form?.GetAttribute("action") ?? "/apacustom/apa_hotel_reserve_login_check.jsp";
+        var baseQuery = form is null
+            ? ""
+            : string.Join("&", form.QuerySelectorAll("input[type='hidden']")
+                .Select(i => (Name: i.GetAttribute("name") ?? "", Value: i.GetAttribute("value") ?? ""))
+                .Where(i => i.Name.Length > 0)
+                .Select(i => $"{Uri.EscapeDataString(i.Name)}={Uri.EscapeDataString(i.Value)}"));
+        var reserveBase = new Uri(new Uri("https://www.apahotel.com/"), action) + "?" + baseQuery;
+
+        var plans = new List<RoomPlanOffer>();
+        foreach (var p in item.QuerySelectorAll("[class$='__planList__item']"))
+        {
+            if (!int.TryParse(p.QuerySelector("input.js-planItem")?.GetAttribute("value"), CultureInfo.InvariantCulture, out var planId)) continue;
+            // 料金欄には選択中のプランとの差額（js-priceDiff）が JS で書き込まれるので、それを除いて読む
+            var priceEl = p.QuerySelector("[class$='__planPrice']");
+            var priceText = priceEl?.TextContent ?? "";
+            if (priceEl?.QuerySelector(".js-priceDiff")?.TextContent is { Length: > 0 } diff) priceText = priceText.Replace(diff, "");
+            var digits = new string(priceText.Where(char.IsAsciiDigit).ToArray());
+            plans.Add(new RoomPlanOffer(
+                planId,
+                Clean(p.QuerySelector("[class$='__planName']")?.TextContent),
+                Clean(p.QuerySelector("[class$='__planCheckinout']")?.TextContent) is { Length: > 0 } ci ? ci : null,
+                digits.Length > 0 ? int.Parse(digits, CultureInfo.InvariantCulture) : null,
+                $"{reserveBase}&plan_id={planId}"));
+        }
+        return plans;
     }
 
     /// <summary>ホテルの販売中プランと、プランごとの部屋タイプ一覧。</summary>

@@ -36,6 +36,20 @@ public sealed record RoomSpec(
     decimal? SizeSqm,
     string? Capacity);
 
+/// <summary>get_roomtypelist.jsp の 1 部屋タイプ分。仕様に加えて設備・眺望などの表示と、選べるプランを持つ。</summary>
+public sealed record RoomTypeOffer(
+    RoomSpec Spec,
+    IReadOnlyList<string> Features,
+    IReadOnlyList<RoomPlanOffer> Plans);
+
+/// <summary>部屋タイプ一覧の中の 1 プラン。料金は 1 室・全泊の合計（税込）。</summary>
+public sealed record RoomPlanOffer(
+    int PlanId,
+    string PlanName,
+    string? CheckIn,
+    int? TotalPrice,
+    string ReserveUrl);
+
 /// <summary>カレンダーの 1 日分。</summary>
 public sealed record CalendarDay(
     string Date,
