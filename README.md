@@ -18,6 +18,7 @@
 | `search_hotels` | ホテル名・住所・エリアでホテルを検索する |
 | `list_areas` | 都道府県とエリア（エリア ID）の一覧を返す |
 | `get_hotel_prices` | 1 軒について、指定日程の最安料金を返す。`all_plans: true` を付けると全プランと全部屋タイプを返す |
+| `get_room_types` | 1 軒について、指定日程・人数で予約できる部屋タイプを、ベッド数・広さ・設備・プランと料金つきで返す |
 | `search_vacancies` | エリアなどで絞った複数のホテルについて、空室と最安料金を安い順に返す |
 | `get_price_calendar` | 1 軒について、1 か月分の日別料金と空室数を返す |
 
@@ -59,6 +60,7 @@ command = "/absolute/path/to/apahotel-mcp/dist/apahotel-mcp"
 | ホテルマスタ | `GET /json/hotel.json`（24 時間キャッシュ） |
 | 予約システム側のホテル ID（`econ_hotel_id`） | ホテル詳細ページの HTML から取得し、ファイルに永続キャッシュ |
 | 指定日程の全プラン × 部屋タイプの合計料金 | `POST /apacustom/get_planlist.jsp`（HTML） |
+| 部屋タイプごとのベッド数・ベッド幅・広さ・定員・設備・プラン | `POST /apacustom/get_roomtypelist.jsp`（HTML） |
 | 月間カレンダー（大人 1 名 1 泊あたりの料金と空室数） | `POST /apacustom/apa_hotel_calendar_json.jsp` |
 
 キャッシュは `~/.cache/apahotel-mcp/` に保存する（`XDG_CACHE_HOME` を設定していればそちらに保存する）。

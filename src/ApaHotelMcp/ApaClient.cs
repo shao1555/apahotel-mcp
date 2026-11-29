@@ -110,6 +110,90 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
         return results;
     }
 
+    /// <summary>
+    /// ホテルの部屋タイプページ（/roomtype/）が使う一覧から、部屋タイプごとの仕様・設備・選べるプランと料金を取得する。
+    /// 指定した日程・人数で予約可能な部屋タイプだけが返り、ホテルの全客室の一覧ではない。
+    /// </summary>
+    public async Task<IReadOnlyList<RoomTypeOffer>> GetRoomTypesAsync(
+        Hotel hotel, int econHotelId, DateOnly checkIn, int nights, int adults, CancellationToken ct)
+    {
+        var form = new Dictionary<string, string>
+        {
+            ["hotelId"] = hotel.HotelId.ToString(CultureInfo.InvariantCulture),
+            ["hotelNo"] = hotel.HotelNo.ToString(CultureInfo.InvariantCulture),
+            ["eHotelId"] = econHotelId.ToString(CultureInfo.InvariantCulture),
+            ["checkin"] = checkIn.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["checkout"] = checkIn.AddDays(nights).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["stayCount"] = nights.ToString(CultureInfo.InvariantCulture),
+            ["peopleCount"] = adults.ToString(CultureInfo.InvariantCulture),
+            ["children1"] = "", ["children2"] = "", ["children3"] = "",
+            ["children4"] = "", ["children5"] = "", ["children6"] = "",
+            ["roomType"] = "",
+            ["langCode"] = "ja_jp",
+        };
+        return ParseRoomTypes(await PostFormStringAsync("apacustom/get_roomtypelist.jsp", form, ct));
+    }
+
+    internal static IReadOnlyList<RoomTypeOffer> ParseRoomTypes(string html)
+    {
+        var doc = Parser.ParseDocument(html);
+        var results = new List<RoomTypeOffer>();
+        foreach (var item in doc.QuerySelectorAll(".js-roomtypeItem"))
+        {
+            // 部屋タイプ ID は各プランのラジオボタンの data-room にだけ載っている（get_planlist.jsp の room_type と同じ値）
+            if (!int.TryParse(item.QuerySelector("input.js-planItem[data-room]")?.GetAttribute("data-room"),
+                    CultureInfo.InvariantCulture, out var typeId)) continue;
+
+            int? bedCount = null, bedWidth = null;
+            decimal? size = null;
+            string? capacity = null;
+            var features = new List<string>();
+            foreach (var t in item.QuerySelectorAll("[class$='__infoList__item__text']").Select(e => Clean(e.TextContent)))
+            {
+                if (BedCountRegex().Match(t) is { Success: true } bc) bedCount = int.Parse(bc.Groups[1].Value, CultureInfo.InvariantCulture);
+                else if (BedWidthRegex().Match(t) is { Success: true } bw) bedWidth = int.Parse(bw.Groups[1].Value, CultureInfo.InvariantCulture);
+                else if (SizeRegex().Match(t) is { Success: true } sz) size = decimal.Parse(sz.Groups[1].Value, CultureInfo.InvariantCulture);
+                else if (CapacityRegex().IsMatch(t)) capacity = t.Replace(" ", "");
+                else if (t.Length > 0) features.Add(t);
+            }
+            var spec = new RoomSpec(typeId, Clean(item.QuerySelector(".js-itemTitle")?.TextContent), bedCount, bedWidth, size, capacity);
+            results.Add(new RoomTypeOffer(spec, features, ParseRoomPlans(item)));
+        }
+        return results;
+    }
+
+    private static List<RoomPlanOffer> ParseRoomPlans(AngleSharp.Dom.IElement item)
+    {
+        // 予約ボタンのフォームに日程・人数・部屋タイプが入っていて、JS が選んだプランの plan_id を足して送信する
+        var form = item.QuerySelector("form[name='reservation_form']");
+        var action = form?.GetAttribute("action") ?? "/apacustom/apa_hotel_reserve_login_check.jsp";
+        var baseQuery = form is null
+            ? ""
+            : string.Join("&", form.QuerySelectorAll("input[type='hidden']")
+                .Select(i => (Name: i.GetAttribute("name") ?? "", Value: i.GetAttribute("value") ?? ""))
+                .Where(i => i.Name.Length > 0)
+                .Select(i => $"{Uri.EscapeDataString(i.Name)}={Uri.EscapeDataString(i.Value)}"));
+        var reserveBase = new Uri(new Uri("https://www.apahotel.com/"), action) + "?" + baseQuery;
+
+        var plans = new List<RoomPlanOffer>();
+        foreach (var p in item.QuerySelectorAll("[class$='__planList__item']"))
+        {
+            if (!int.TryParse(p.QuerySelector("input.js-planItem")?.GetAttribute("value"), CultureInfo.InvariantCulture, out var planId)) continue;
+            // 料金欄には選択中のプランとの差額（js-priceDiff）が JS で書き込まれるので、それを除いて読む
+            var priceEl = p.QuerySelector("[class$='__planPrice']");
+            var priceText = priceEl?.TextContent ?? "";
+            if (priceEl?.QuerySelector(".js-priceDiff")?.TextContent is { Length: > 0 } diff) priceText = priceText.Replace(diff, "");
+            var digits = new string(priceText.Where(char.IsAsciiDigit).ToArray());
+            plans.Add(new RoomPlanOffer(
+                planId,
+                Clean(p.QuerySelector("[class$='__planName']")?.TextContent),
+                Clean(p.QuerySelector("[class$='__planCheckinout']")?.TextContent) is { Length: > 0 } ci ? ci : null,
+                digits.Length > 0 ? int.Parse(digits, CultureInfo.InvariantCulture) : null,
+                $"{reserveBase}&plan_id={planId}"));
+        }
+        return plans;
+    }
+
     /// <summary>ホテルの販売中プランと、プランごとの部屋タイプ一覧。</summary>
     public async Task<IReadOnlyList<(int PlanId, string PlanName, IReadOnlyList<(int TypeId, string TypeName)> RoomTypes)>>
         GetPlanMasterAsync(int econHotelId, int adults, CancellationToken ct)
@@ -210,7 +294,12 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
         await Throttle.WaitAsync(ct);
         try
         {
-            using var res = await Http.SendAsync(req, ct);
+            var http = Http;
+            var requestHost = (req.RequestUri!.IsAbsoluteUri ? req.RequestUri : new Uri(http.BaseAddress!, req.RequestUri)).Host;
+            using var res = await http.SendAsync(req, ct);
+            // 混雑時は Queue-it の待合室（別ホスト）に転送される。そのページを読むと「部屋が 0 件」=満室と誤認するのでエラーにする
+            if (res.RequestMessage?.RequestUri is { } finalUri && finalUri.Host != requestHost)
+                throw new McpException($"アパホテルのサイトが混雑しており、待合室（{finalUri.Host}）に転送されました。時間をおいて再試行するか、公式サイトで確認してください。");
             if (res.StatusCode == HttpStatusCode.Forbidden)
                 throw new McpException("アパホテルのサイトにアクセスを拒否されました (403)。時間をおいて再試行してください。");
             if (!res.IsSuccessStatusCode)
@@ -230,4 +319,16 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespaceRegex();
+
+    [GeneratedRegex(@"^ベッド数\s*(\d+)\s*台")]
+    private static partial Regex BedCountRegex();
+
+    [GeneratedRegex(@"^ベッド幅\s*(\d+)\s*cm")]
+    private static partial Regex BedWidthRegex();
+
+    [GeneratedRegex(@"^(\d+(?:\.\d+)?)\s*(?:平米|㎡|m²)$")]
+    private static partial Regex SizeRegex();
+
+    [GeneratedRegex(@"^\d+\s*(?:[～〜~-]\s*\d+\s*)?名$")]
+    private static partial Regex CapacityRegex();
 }
