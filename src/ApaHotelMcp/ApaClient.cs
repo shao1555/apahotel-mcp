@@ -25,6 +25,10 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, "json/hotel.json");
         req.Headers.TryAddWithoutValidation("Accept", "application/json, text/javascript, */*; q=0.01");
+        // Sec-Fetch-* が無いと、古い Chrome の UA と組み合わさったときに Akamai が 403 を返す
+        req.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "cors");
+        req.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin");
+        req.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "empty");
         return await SendBytesAsync(req, ct);
     }
 
