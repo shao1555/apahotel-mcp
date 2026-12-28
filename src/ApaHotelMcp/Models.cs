@@ -26,14 +26,14 @@ public sealed record PlanRoomPrice(
     string ReserveUrl);
 
 /// <summary>
-/// get_roomtypelist.jsp の 1 部屋タイプ分の仕様。表記はホテルごとにばらつくため、読み取れない項目は null。
+/// get_roomtypelist.jsp の 1 部屋タイプ分の仕様。ベッド台数以外はサイトの表記のまま持つ。サイトに記載のない項目は null。
 /// </summary>
 public sealed record RoomSpec(
     int RoomTypeId,
     string Name,
     int? BedCount,
-    int? BedWidthCm,
-    decimal? SizeSqm,
+    string? BedWidth,
+    string? Size,
     string? Capacity);
 
 /// <summary>get_roomtypelist.jsp の 1 部屋タイプ分。仕様に加えて設備・眺望などの表示と、選べるプランを持つ。</summary>

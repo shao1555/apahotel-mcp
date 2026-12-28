@@ -9,14 +9,15 @@ namespace ApaHotelMcp.Tests;
 /// </summary>
 public class RoomTypeListParserTests
 {
-    private static string Item(int roomTypeId, string title, params string[] infoTexts)
+    private static string Item(int roomTypeId, string title, string dataBed, params (string Icon, string Text)[] infos)
     {
-        var infos = string.Concat(infoTexts.Select(t =>
-            $"""<li class="p-hotelWrap__roomtypeList__item__infoList__item"><span class="p-hotelWrap__roomtypeList__item__infoList__item__text">{t}</span></li>"""));
+        const string c = "p-hotelWrap__roomtypeList__item__infoList__item";
+        var list = string.Concat(infos.Select(i =>
+            $"""<li class="{c} dp-flex flex-vc"><span class="{c}__icon"><i class="apaicon-{i.Icon}"></i></span><span class="{c}__text"> {i.Text} </span></li>"""));
         return $"""
-            <div class="js-roomtypeItem p-hotelWrap__roomtypeList__item dp-flex" data-bed="1">
+            <div class="js-roomtypeItem p-hotelWrap__roomtypeList__item dp-flex" data-bed="{dataBed}">
               <h3 class="js-itemTitle p-hotelWrap__roomtypeList__item__title">{title}</h3>
-              <div class="js-itemInfoWrap"><ul class="p-hotelWrap__roomtypeList__item__infoList">{infos}</ul></div>
+              <div class="js-itemInfoWrap"><ul class="p-hotelWrap__roomtypeList__item__infoList dp-flex">{list}</ul></div>
               <div class="p-hotelWrap__roomtypeList__item__planList">
                 <div class="p-hotelWrap__roomtypeList__item__planList__item">
                   <input type="radio" class="js-planItem c-rsvRadio__input" name="plan_{roomTypeId}" value="3" data-room="{roomTypeId}">
@@ -37,11 +38,12 @@ public class RoomTypeListParserTests
     [Fact]
     public void 部屋タイプごとの仕様とプランを読み取る()
     {
-        var html = Item(2, "スタンダードルーム（2名利用）【禁煙室】", "ベッド数1台", "11 平米", "2～2名", "ベッド幅140cm", "バスタブ付き", "禁煙");
+        var html = Item(2, "スタンダードルーム（2名利用）【禁煙室】", "1",
+            ("bed", "ベッド数1台"), ("scale", "11 平米"), ("people", "2～2名"), ("arrow-both", "ベッド幅140cm"), ("info", "バスタブ付き"), ("nosmoking", "禁煙"));
 
         var room = Assert.Single(ApaClient.ParseRoomTypes(html));
 
-        Assert.Equal(new RoomSpec(2, "スタンダードルーム（2名利用）【禁煙室】", 1, 140, 11m, "2～2名"), room.Spec);
+        Assert.Equal(new RoomSpec(2, "スタンダードルーム（2名利用）【禁煙室】", 1, "ベッド幅140cm", "11 平米", "2～2名"), room.Spec);
         Assert.Equal(["バスタブ付き", "禁煙"], room.Features);
         var plan = Assert.Single(room.Plans);
         Assert.Equal(3, plan.PlanId);
@@ -51,29 +53,37 @@ public class RoomTypeListParserTests
     }
 
     [Fact]
-    public void 全角数字の仕様も読み取る()
+    public void 仕様はサイトの表記のまま返す()
     {
-        var html = Item(3, "スーペリアルーム", "ベッド数１台", "１４ 平米", "１～２名", "ベッド幅１４０cm");
+        // 全角数字や畳でも、変換せずそのまま渡す
+        var html = Item(8, "和室", "", ("scale", "１０ 畳"), ("people", "１～５名"), ("arrow-both", "ベッド幅１４０cm"));
 
         var room = Assert.Single(ApaClient.ParseRoomTypes(html));
 
-        Assert.Equal(1, room.Spec.BedCount);
-        Assert.Equal(140, room.Spec.BedWidthCm);
-        Assert.Equal(14m, room.Spec.SizeSqm);
-        Assert.NotNull(room.Spec.Capacity);
+        Assert.Equal(new RoomSpec(8, "和室", null, "ベッド幅１４０cm", "１０ 畳", "１～５名"), room.Spec);
     }
 
     [Fact]
-    public void 読み取れない仕様の項目だけを_null_にする()
+    public void 補足として書かれたベッド幅は設備欄に残す()
     {
-        // 桁数が int に収まらない値は読めないが、ほかの項目と部屋そのものは返す
-        var html = Item(4, "ツイン", "ベッド数2台", "17 平米", "ベッド幅99999999999cm");
+        // TKP札幌駅前のトリプル。代表の幅とは別に、内訳が設備欄にある
+        var html = Item(6, "トリプル 喫煙室", "3", ("bed", "ベッド数3台"), ("arrow-both", "ベッド幅110cm"), ("info", "ベッド幅110cm×2台、84cm×1台"));
 
         var room = Assert.Single(ApaClient.ParseRoomTypes(html));
 
-        Assert.Equal(2, room.Spec.BedCount);
-        Assert.Equal(17m, room.Spec.SizeSqm);
-        Assert.Null(room.Spec.BedWidthCm);
+        Assert.Equal("ベッド幅110cm", room.Spec.BedWidth);
+        Assert.Equal(["ベッド幅110cm×2台、84cm×1台"], room.Features);
+    }
+
+    [Fact]
+    public void ベッド数も広さも載っていない部屋を読み取る()
+    {
+        // 水戸駅北のセミダブル
+        var html = Item(7, "セミダブル 禁煙室", "", ("people", "2～2名"), ("nosmoking", "禁煙"));
+
+        var room = Assert.Single(ApaClient.ParseRoomTypes(html));
+
+        Assert.Equal(new RoomSpec(7, "セミダブル 禁煙室", null, null, null, "2～2名"), room.Spec);
     }
 
     [Fact]
@@ -100,7 +110,7 @@ public class RoomTypeListParserTests
     [Fact]
     public void 部屋があるのに部屋タイプ_ID_が一つも読めない応答は取得エラーにする()
     {
-        var html = Item(5, "ダブル", "ベッド数1台").Replace("data-room=\"5\"", "");
+        var html = Item(5, "ダブル", "1").Replace("data-room=\"5\"", "");
 
         Assert.Throws<McpException>(() => ApaClient.ParseRoomTypes(html));
     }

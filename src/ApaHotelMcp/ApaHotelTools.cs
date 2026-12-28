@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using ModelContextProtocol;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -7,7 +8,7 @@ using ModelContextProtocol.Server;
 namespace ApaHotelMcp;
 
 [McpServerToolType]
-public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogger<ApaHotelTools> logger)
+public sealed partial class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogger<ApaHotelTools> logger)
 {
     private static readonly TimeZoneInfo Jst = TimeZoneInfo.FindSystemTimeZoneById("Asia/Tokyo");
 
@@ -139,8 +140,8 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
                     room_type_id = o.Spec.RoomTypeId,
                     room_type = o.Spec.Name,
                     bed_count = o.Spec.BedCount,
-                    bed_width_cm = o.Spec.BedWidthCm,
-                    room_size_sqm = o.Spec.SizeSqm,
+                    bed_width = o.Spec.BedWidth,
+                    room_size = o.Spec.Size,
                     capacity = o.Spec.Capacity,
                     room_note = RoomNote(o.Spec.Name, o.Spec, stay.Adults),
                     features = o.Features,
@@ -377,19 +378,27 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
     /// 部屋タイプ名の付け方（ダブル・スタンダード・スーペリア・コージー等）はホテルごとにばらばらで、
     /// 名前から広さやベッドは判断できない。サイトから取った仕様だけを根拠に注記する。
     /// 例外はコネクトルームで、サイト上は 1 部屋のように表示されるが、実際は隣り合う客室をつないだもの。
-    /// つなぐ部屋の組み合わせはホテルによって違う（なんば心斎橋東はシングル 2 室、上越妙高の本館はツイン 2 室）ので断定しない。
+    /// 広さとベッド数は合計のことも 1 部屋分のこともあるので（上越妙高はツイン 2 室だがベッド 2 台と表示される）、
+    /// 表示の台数が人数より少なくても、ベッドを共有するとは断定しない。
     /// </summary>
     internal static string? RoomNote(string roomTypeName, RoomSpec spec, int adults)
     {
-        var notes = new List<string>();
-        if (roomTypeName.Contains("コネクト", StringComparison.Ordinal))
-            notes.Add("隣り合う客室をつないだコネクトルーム。つなぐ部屋の組み合わせや、広さ・ベッド数が 1 部屋分か合計かはホテルによって異なるため、公式サイトで確認すること。");
-        if (spec.BedCount is { } beds && beds < adults)
+        if (ConnectingRoomRegex().IsMatch(roomTypeName))
         {
-            var width = spec.BedWidthCm is { } w ? $"幅 {w}cm の" : "";
-            var size = spec.SizeSqm is { } sq ? $"（広さ {sq}㎡）" : "";
-            notes.Add($"{adults} 名で{width}ベッド {beds} 台を共有する{size}。");
+            const string connecting = "隣り合う客室をつないだコネクトルーム。サイトに表示される広さ・ベッド数は、合計のことも 1 部屋分のこともある。";
+            return spec.BedCount is { } shown && shown < adults
+                ? $"{connecting}表示のベッド数は {shown} 台で {adults} 名より少ないため、ベッドを共有するかどうかを公式サイトで確認すること。"
+                : $"{connecting}部屋の構成は公式サイトで確認すること。";
         }
-        return notes.Count == 0 ? null : string.Join(" ", notes);
+        if (spec.BedCount is not { } beds)
+            return adults >= 2 ? "サイトにベッド数の記載がない。部屋タイプ名から推測せず、公式サイトで確認すること。" : null;
+        if (beds >= adults) return null;
+
+        var details = string.Join("、", new[] { spec.BedWidth, spec.Size }.Where(x => x is not null));
+        return $"{adults} 名でベッド {beds} 台を共有する{(details.Length > 0 ? $"（{details}）" : "")}。";
     }
+
+    // 「コネクト可能」は、つなげて使える通常の客室（2 室分の予約が必要）なので除く
+    [GeneratedRegex("コネクト(?!可能)|コネクティング")]
+    private static partial Regex ConnectingRoomRegex();
 }

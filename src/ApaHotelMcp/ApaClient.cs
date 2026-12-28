@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Net;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AngleSharp.Html.Parser;
@@ -161,21 +160,25 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
             if (!int.TryParse(item.QuerySelector("input.js-planItem[data-room]")?.GetAttribute("data-room"),
                     CultureInfo.InvariantCulture, out var typeId)) continue;
 
-            int? bedCount = null, bedWidth = null;
-            decimal? size = null;
-            string? capacity = null;
+            // ベッド台数はサイトの JS が絞り込みに使う data-bed から読む。記載のない部屋では空になる
+            int? bedCount = int.TryParse(item.GetAttribute("data-bed"), CultureInfo.InvariantCulture, out var beds) ? beds : null;
+
+            // 仕様はアイコンで種類を見分け、値はサイトの表記のまま返す。
+            // 「10 畳」のように単位が違うことがあり、読み手は AI なので数値にはしない
+            string? bedWidth = null, size = null, capacity = null;
             var features = new List<string>();
-            foreach (var t in item.QuerySelectorAll("[class$='__infoList__item__text']").Select(e => Clean(e.TextContent)))
+            foreach (var li in item.QuerySelectorAll("li[class*='__infoList__item']"))
             {
-                // 全角数字や「㎡」の表記揺れを吸収するため、数値の判定は NFKC で正規化した文字列で行う。
-                // 読み取れない値はその項目だけ null にし、部屋そのものは返す
-                var n = t.Normalize(NormalizationForm.FormKC);
-                if (BedCountRegex().Match(n) is { Success: true } bc) bedCount = ParseIntOrNull(bc.Groups[1].Value);
-                else if (BedWidthRegex().Match(n) is { Success: true } bw) bedWidth = ParseIntOrNull(bw.Groups[1].Value);
-                else if (SizeRegex().Match(n) is { Success: true } sz)
-                    size = decimal.TryParse(sz.Groups[1].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var s) ? s : null;
-                else if (CapacityRegex().IsMatch(n)) capacity = t.Replace(" ", "");
-                else if (t.Length > 0) features.Add(t);
+                var text = Clean(li.QuerySelector("[class$='__infoList__item__text']")?.TextContent);
+                if (text.Length == 0) continue;
+                switch (li.QuerySelector("i[class^='apaicon-']")?.ClassName)
+                {
+                    case "apaicon-bed": break; // data-bed と同じ内容
+                    case "apaicon-arrow-both": bedWidth = text; break;
+                    case "apaicon-scale": size = text; break;
+                    case "apaicon-people": capacity = text; break;
+                    default: features.Add(text); break;
+                }
             }
             var spec = new RoomSpec(typeId, Clean(item.QuerySelector(".js-itemTitle")?.TextContent), bedCount, bedWidth, size, capacity);
             results.Add(new RoomTypeOffer(spec, features, ParseRoomPlans(item)));
@@ -209,7 +212,7 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
             var priceEl = p.QuerySelector("[class$='__planPrice']");
             var priceText = priceEl?.TextContent ?? "";
             if (priceEl?.QuerySelector(".js-priceDiff")?.TextContent is { Length: > 0 } diff) priceText = priceText.Replace(diff, "");
-            var digits = new string(priceText.Normalize(NormalizationForm.FormKC).Where(char.IsAsciiDigit).ToArray());
+            var digits = new string(priceText.Where(char.IsAsciiDigit).ToArray());
             plans.Add(new RoomPlanOffer(
                 planId,
                 Clean(p.QuerySelector("[class$='__planName']")?.TextContent),
@@ -345,19 +348,4 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespaceRegex();
-
-    // 以下の部屋仕様の正規表現は NFKC で正規化した文字列に使う。
-    // .NET の \d は全角数字にもマッチして int.Parse で失敗するため、数字は [0-9] で書く。
-    // NFKC では「㎡」「m²」は「m2」に、「～」（全角チルダ）は「~」になる
-    [GeneratedRegex(@"^ベッド数\s*([0-9]+)\s*台")]
-    private static partial Regex BedCountRegex();
-
-    [GeneratedRegex(@"^ベッド幅\s*([0-9]+)\s*cm")]
-    private static partial Regex BedWidthRegex();
-
-    [GeneratedRegex(@"^([0-9]+(?:\.[0-9]+)?)\s*(?:平米|m2)$")]
-    private static partial Regex SizeRegex();
-
-    [GeneratedRegex(@"^[0-9]+\s*(?:[~〜-]\s*[0-9]+\s*)?名$")]
-    private static partial Regex CapacityRegex();
 }
