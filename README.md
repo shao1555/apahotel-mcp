@@ -39,7 +39,7 @@ MCP クライアントから開発版を起動する場合は、コマンドに 
 ## ビルド
 
 ```sh
-mise install          # .NET SDK 10 LTS
+mise install          # .NET SDK 11
 mise run test         # 公式サイトに接続せずにテストを実行
 mise run test:e2e     # MCP サーバーを起動し、公式サイトでホテルと客室を検索
 mise run audit        # ロックファイルを検証し、直接・推移依存の既知の脆弱性をチェック

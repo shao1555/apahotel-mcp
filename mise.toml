@@ -1,5 +1,5 @@
 [tools]
-dotnet = "10.0.405"
+dotnet = "11.0.101"
 
 [tasks.build]
 run = "dotnet build src/ApaHotelMcp -c Release"
