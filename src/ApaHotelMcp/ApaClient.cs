@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AngleSharp.Html.Parser;
@@ -138,11 +139,23 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
         return ParseRoomTypes(await PostFormStringAsync("apacustom/get_roomtypelist.jsp", form, ct));
     }
 
+    /// <summary>
+    /// 部屋タイプ一覧の HTML を読む。予約できる部屋がない正常な応答は空のリストを返し、
+    /// エラー画面など想定外の応答は「満室」と誤って案内しないよう例外にする。
+    /// </summary>
     internal static IReadOnlyList<RoomTypeOffer> ParseRoomTypes(string html)
     {
         var doc = Parser.ParseDocument(html);
+        var items = doc.QuerySelectorAll(".js-roomtypeItem");
+        if (items.Length == 0)
+        {
+            // 予約できる部屋がないときは #js-roomtypeListNone だけが返る（サイトの JS も同じ要素で判定している）
+            if (doc.QuerySelector("#js-roomtypeListNone") is not null) return [];
+            throw new McpException("アパホテルのサイトから部屋タイプの一覧を読み取れませんでした（想定外の応答）。時間をおいて再試行するか、公式サイトで確認してください。");
+        }
+
         var results = new List<RoomTypeOffer>();
-        foreach (var item in doc.QuerySelectorAll(".js-roomtypeItem"))
+        foreach (var item in items)
         {
             // 部屋タイプ ID は各プランのラジオボタンの data-room にだけ載っている（get_planlist.jsp の room_type と同じ値）
             if (!int.TryParse(item.QuerySelector("input.js-planItem[data-room]")?.GetAttribute("data-room"),
@@ -154,17 +167,26 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
             var features = new List<string>();
             foreach (var t in item.QuerySelectorAll("[class$='__infoList__item__text']").Select(e => Clean(e.TextContent)))
             {
-                if (BedCountRegex().Match(t) is { Success: true } bc) bedCount = int.Parse(bc.Groups[1].Value, CultureInfo.InvariantCulture);
-                else if (BedWidthRegex().Match(t) is { Success: true } bw) bedWidth = int.Parse(bw.Groups[1].Value, CultureInfo.InvariantCulture);
-                else if (SizeRegex().Match(t) is { Success: true } sz) size = decimal.Parse(sz.Groups[1].Value, CultureInfo.InvariantCulture);
-                else if (CapacityRegex().IsMatch(t)) capacity = t.Replace(" ", "");
+                // 全角数字や「㎡」の表記揺れを吸収するため、数値の判定は NFKC で正規化した文字列で行う。
+                // 読み取れない値はその項目だけ null にし、部屋そのものは返す
+                var n = t.Normalize(NormalizationForm.FormKC);
+                if (BedCountRegex().Match(n) is { Success: true } bc) bedCount = ParseIntOrNull(bc.Groups[1].Value);
+                else if (BedWidthRegex().Match(n) is { Success: true } bw) bedWidth = ParseIntOrNull(bw.Groups[1].Value);
+                else if (SizeRegex().Match(n) is { Success: true } sz)
+                    size = decimal.TryParse(sz.Groups[1].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var s) ? s : null;
+                else if (CapacityRegex().IsMatch(n)) capacity = t.Replace(" ", "");
                 else if (t.Length > 0) features.Add(t);
             }
             var spec = new RoomSpec(typeId, Clean(item.QuerySelector(".js-itemTitle")?.TextContent), bedCount, bedWidth, size, capacity);
             results.Add(new RoomTypeOffer(spec, features, ParseRoomPlans(item)));
         }
+        if (results.Count == 0)
+            throw new McpException("アパホテルのサイトの部屋タイプ一覧から部屋タイプを読み取れませんでした（想定外の応答）。時間をおいて再試行するか、公式サイトで確認してください。");
         return results;
     }
+
+    private static int? ParseIntOrNull(string digits) =>
+        int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var v) ? v : null;
 
     private static List<RoomPlanOffer> ParseRoomPlans(AngleSharp.Dom.IElement item)
     {
@@ -187,12 +209,12 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
             var priceEl = p.QuerySelector("[class$='__planPrice']");
             var priceText = priceEl?.TextContent ?? "";
             if (priceEl?.QuerySelector(".js-priceDiff")?.TextContent is { Length: > 0 } diff) priceText = priceText.Replace(diff, "");
-            var digits = new string(priceText.Where(char.IsAsciiDigit).ToArray());
+            var digits = new string(priceText.Normalize(NormalizationForm.FormKC).Where(char.IsAsciiDigit).ToArray());
             plans.Add(new RoomPlanOffer(
                 planId,
                 Clean(p.QuerySelector("[class$='__planName']")?.TextContent),
                 Clean(p.QuerySelector("[class$='__planCheckinout']")?.TextContent) is { Length: > 0 } ci ? ci : null,
-                digits.Length > 0 ? int.Parse(digits, CultureInfo.InvariantCulture) : null,
+                ParseIntOrNull(digits),
                 $"{reserveBase}&plan_id={planId}"));
         }
         return plans;
@@ -324,15 +346,18 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespaceRegex();
 
-    [GeneratedRegex(@"^ベッド数\s*(\d+)\s*台")]
+    // 以下の部屋仕様の正規表現は NFKC で正規化した文字列に使う。
+    // .NET の \d は全角数字にもマッチして int.Parse で失敗するため、数字は [0-9] で書く。
+    // NFKC では「㎡」「m²」は「m2」に、「～」（全角チルダ）は「~」になる
+    [GeneratedRegex(@"^ベッド数\s*([0-9]+)\s*台")]
     private static partial Regex BedCountRegex();
 
-    [GeneratedRegex(@"^ベッド幅\s*(\d+)\s*cm")]
+    [GeneratedRegex(@"^ベッド幅\s*([0-9]+)\s*cm")]
     private static partial Regex BedWidthRegex();
 
-    [GeneratedRegex(@"^(\d+(?:\.\d+)?)\s*(?:平米|㎡|m²)$")]
+    [GeneratedRegex(@"^([0-9]+(?:\.[0-9]+)?)\s*(?:平米|m2)$")]
     private static partial Regex SizeRegex();
 
-    [GeneratedRegex(@"^\d+\s*(?:[～〜~-]\s*\d+\s*)?名$")]
+    [GeneratedRegex(@"^[0-9]+\s*(?:[~〜-]\s*[0-9]+\s*)?名$")]
     private static partial Regex CapacityRegex();
 }

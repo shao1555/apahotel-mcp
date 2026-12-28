@@ -22,8 +22,13 @@ dotnet build src/ApaHotelMcp -c Debug >&2
 exec dotnet run --project src/ApaHotelMcp -c Debug --no-build --no-launch-profile
 """
 
+[tasks.test]
+description = "単体テストを実行"
+run = "dotnet test tests/ApaHotelMcp.Tests"
+
 [tasks.audit]
 description = "ロックファイルを検証し、推移依存を含む NuGet の既知の脆弱性をチェック"
 run = """
 dotnet restore src/ApaHotelMcp --locked-mode --force --no-http-cache -warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905
+dotnet restore tests/ApaHotelMcp.Tests --locked-mode --force --no-http-cache -warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905
 """

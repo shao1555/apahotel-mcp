@@ -40,6 +40,7 @@ MCP クライアントから開発版を起動する場合は、コマンドに 
 
 ```sh
 mise install          # .NET SDK 10 LTS
+mise run test         # 単体テストを実行
 mise run audit        # ロックファイルを検証し、直接・推移依存の既知の脆弱性をチェック
 mise run publish      # ./dist/apahotel-mcp（自己完結型の単一バイナリ）を作る
 ```

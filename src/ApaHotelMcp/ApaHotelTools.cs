@@ -376,18 +376,20 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
     /// <summary>
     /// 部屋タイプ名の付け方（ダブル・スタンダード・スーペリア・コージー等）はホテルごとにばらばらで、
     /// 名前から広さやベッドは判断できない。サイトから取った仕様だけを根拠に注記する。
-    /// 例外はコネクトルームで、サイト上は 1 部屋のように表示されるが実際はシングル 2 部屋をつないだもの。
+    /// 例外はコネクトルームで、サイト上は 1 部屋のように表示されるが、実際は隣り合う客室をつないだもの。
+    /// つなぐ部屋の組み合わせはホテルによって違う（なんば心斎橋東はシングル 2 室、上越妙高の本館はツイン 2 室）ので断定しない。
     /// </summary>
-    private static string? RoomNote(string roomTypeName, RoomSpec spec, int adults)
+    internal static string? RoomNote(string roomTypeName, RoomSpec spec, int adults)
     {
+        var notes = new List<string>();
         if (roomTypeName.Contains("コネクト", StringComparison.Ordinal))
-            return "シングル 2 部屋をつないだ客室。広さとベッド数は 2 部屋の合計で、1 つの広い部屋ではない。";
+            notes.Add("隣り合う客室をつないだコネクトルーム。つなぐ部屋の組み合わせや、広さ・ベッド数が 1 部屋分か合計かはホテルによって異なるため、公式サイトで確認すること。");
         if (spec.BedCount is { } beds && beds < adults)
         {
             var width = spec.BedWidthCm is { } w ? $"幅 {w}cm の" : "";
             var size = spec.SizeSqm is { } sq ? $"（広さ {sq}㎡）" : "";
-            return $"{adults} 名で{width}ベッド {beds} 台を共有する{size}。";
+            notes.Add($"{adults} 名で{width}ベッド {beds} 台を共有する{size}。");
         }
-        return null;
+        return notes.Count == 0 ? null : string.Join(" ", notes);
     }
 }
