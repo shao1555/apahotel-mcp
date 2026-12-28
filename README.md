@@ -40,12 +40,17 @@ MCP クライアントから開発版を起動する場合は、コマンドに 
 
 ```sh
 mise install          # .NET SDK 10 LTS
-mise run test         # 単体テストを実行
+mise run test         # 公式サイトに接続せずにテストを実行
+mise run test:e2e     # MCP サーバーを起動し、公式サイトでホテルと客室を検索
 mise run audit        # ロックファイルを検証し、直接・推移依存の既知の脆弱性をチェック
 mise run publish      # ./dist/apahotel-mcp（自己完結型の単一バイナリ）を作る
 ```
 
 `dist/apahotel-mcp` は .NET ランタイムがなくても起動するので、MCP クライアントにはこのバイナリを登録する。
+
+## テスト
+
+GitHub Actions では PR、main への push、v で始まるタグの push で両方のテストを実行する。E2E は毎日 09:17（日本時間）と手動でも実行できる。専用の一時キャッシュを使い、予約は行わない。E2E だけが失敗した場合は、公式サイトの混雑やアクセス制限も確認する。
 
 ## 登録
 

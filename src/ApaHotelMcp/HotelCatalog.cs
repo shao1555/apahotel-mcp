@@ -16,13 +16,13 @@ public sealed class HotelCatalog(ApaClient client, ILogger<HotelCatalog> logger)
     private static readonly TimeSpan MasterTtl = TimeSpan.FromHours(24);
     private static readonly string[] TargetAttributes = ["company", "franchise"];
 
-    private static readonly string CacheDir = Path.Combine(
+    internal string CacheDir { get; init; } = Path.Combine(
         Environment.GetEnvironmentVariable("XDG_CACHE_HOME") is { Length: > 0 } xdg
             ? xdg
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache"),
         "apahotel-mcp");
-    private static readonly string MasterCachePath = Path.Combine(CacheDir, "hotel.json");
-    private static readonly string EconIdCachePath = Path.Combine(CacheDir, "econ-ids.json");
+    private string MasterCachePath => Path.Combine(CacheDir, "hotel.json");
+    private string EconIdCachePath => Path.Combine(CacheDir, "econ-ids.json");
 
     private readonly SemaphoreSlim _loadLock = new(1);
     private IReadOnlyList<Hotel>? _hotels;
