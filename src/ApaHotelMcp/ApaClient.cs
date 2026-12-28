@@ -114,6 +114,115 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
         return results;
     }
 
+    /// <summary>
+    /// ホテルの部屋タイプページ（/roomtype/）が使う一覧から、部屋タイプごとの仕様・設備・選べるプランと料金を取得する。
+    /// 指定した日程・人数で予約可能な部屋タイプだけが返り、ホテルの全客室の一覧ではない。
+    /// </summary>
+    public async Task<IReadOnlyList<RoomTypeOffer>> GetRoomTypesAsync(
+        Hotel hotel, int econHotelId, DateOnly checkIn, int nights, int adults, CancellationToken ct)
+    {
+        var form = new Dictionary<string, string>
+        {
+            ["hotelId"] = hotel.HotelId.ToString(CultureInfo.InvariantCulture),
+            ["hotelNo"] = hotel.HotelNo.ToString(CultureInfo.InvariantCulture),
+            ["eHotelId"] = econHotelId.ToString(CultureInfo.InvariantCulture),
+            ["checkin"] = checkIn.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["checkout"] = checkIn.AddDays(nights).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["stayCount"] = nights.ToString(CultureInfo.InvariantCulture),
+            ["peopleCount"] = adults.ToString(CultureInfo.InvariantCulture),
+            ["children1"] = "", ["children2"] = "", ["children3"] = "",
+            ["children4"] = "", ["children5"] = "", ["children6"] = "",
+            ["roomType"] = "",
+            ["langCode"] = "ja_jp",
+        };
+        return ParseRoomTypes(await PostFormStringAsync("apacustom/get_roomtypelist.jsp", form, ct));
+    }
+
+    /// <summary>
+    /// 部屋タイプ一覧の HTML を読む。予約できる部屋がない正常な応答は空のリストを返し、
+    /// エラー画面など想定外の応答は「満室」と誤って案内しないよう例外にする。
+    /// </summary>
+    internal static IReadOnlyList<RoomTypeOffer> ParseRoomTypes(string html)
+    {
+        var doc = Parser.ParseDocument(html);
+        var items = doc.QuerySelectorAll(".js-roomtypeItem");
+        if (items.Length == 0)
+        {
+            // 予約できる部屋がないときは #js-roomtypeListNone だけが返る（サイトの JS も同じ要素で判定している）
+            if (doc.QuerySelector("#js-roomtypeListNone") is not null) return [];
+            throw new McpException("アパホテルのサイトから部屋タイプの一覧を読み取れませんでした（想定外の応答）。時間をおいて再試行するか、公式サイトで確認してください。");
+        }
+
+        var results = new List<RoomTypeOffer>();
+        foreach (var item in items)
+        {
+            // 部屋タイプ ID は各プランのラジオボタンの data-room にだけ載っている（get_planlist.jsp の room_type と同じ値）
+            if (!int.TryParse(item.QuerySelector("input.js-planItem[data-room]")?.GetAttribute("data-room"),
+                    CultureInfo.InvariantCulture, out var typeId)) continue;
+
+            // ベッド台数はサイトの JS が絞り込みに使う data-bed から読む。記載のない部屋では空になる
+            int? bedCount = int.TryParse(item.GetAttribute("data-bed"), CultureInfo.InvariantCulture, out var beds) ? beds : null;
+
+            // 仕様はアイコンで種類を見分け、値はサイトの表記のまま返す。
+            // 「10 畳」のように単位が違うことがあり、読み手は AI なので数値にはしない
+            string? bedWidth = null, size = null, capacity = null;
+            var features = new List<string>();
+            foreach (var li in item.QuerySelectorAll("li[class*='__infoList__item']"))
+            {
+                var text = Clean(li.QuerySelector("[class$='__infoList__item__text']")?.TextContent);
+                if (text.Length == 0) continue;
+                switch (li.QuerySelector("i[class^='apaicon-']")?.ClassName)
+                {
+                    case "apaicon-bed": break; // data-bed と同じ内容
+                    case "apaicon-arrow-both": bedWidth = text; break;
+                    case "apaicon-scale": size = text; break;
+                    case "apaicon-people": capacity = text; break;
+                    default: features.Add(text); break;
+                }
+            }
+            var spec = new RoomSpec(typeId, Clean(item.QuerySelector(".js-itemTitle")?.TextContent), bedCount, bedWidth, size, capacity);
+            results.Add(new RoomTypeOffer(spec, features, ParseRoomPlans(item)));
+        }
+        if (results.Count == 0)
+            throw new McpException("アパホテルのサイトの部屋タイプ一覧から部屋タイプを読み取れませんでした（想定外の応答）。時間をおいて再試行するか、公式サイトで確認してください。");
+        return results;
+    }
+
+    private static int? ParseIntOrNull(string digits) =>
+        int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var v) ? v : null;
+
+    private static List<RoomPlanOffer> ParseRoomPlans(AngleSharp.Dom.IElement item)
+    {
+        // 予約ボタンのフォームに日程・人数・部屋タイプが入っていて、JS が選んだプランの plan_id を足して送信する
+        var form = item.QuerySelector("form[name='reservation_form']");
+        var action = form?.GetAttribute("action") ?? "/apacustom/apa_hotel_reserve_login_check.jsp";
+        var baseQuery = form is null
+            ? ""
+            : string.Join("&", form.QuerySelectorAll("input[type='hidden']")
+                .Select(i => (Name: i.GetAttribute("name") ?? "", Value: i.GetAttribute("value") ?? ""))
+                .Where(i => i.Name.Length > 0)
+                .Select(i => $"{Uri.EscapeDataString(i.Name)}={Uri.EscapeDataString(i.Value)}"));
+        var reserveBase = new Uri(new Uri("https://www.apahotel.com/"), action) + "?" + baseQuery;
+
+        var plans = new List<RoomPlanOffer>();
+        foreach (var p in item.QuerySelectorAll("[class$='__planList__item']"))
+        {
+            if (!int.TryParse(p.QuerySelector("input.js-planItem")?.GetAttribute("value"), CultureInfo.InvariantCulture, out var planId)) continue;
+            // 料金欄には選択中のプランとの差額（js-priceDiff）が JS で書き込まれるので、それを除いて読む
+            var priceEl = p.QuerySelector("[class$='__planPrice']");
+            var priceText = priceEl?.TextContent ?? "";
+            if (priceEl?.QuerySelector(".js-priceDiff")?.TextContent is { Length: > 0 } diff) priceText = priceText.Replace(diff, "");
+            var digits = new string(priceText.Where(char.IsAsciiDigit).ToArray());
+            plans.Add(new RoomPlanOffer(
+                planId,
+                Clean(p.QuerySelector("[class$='__planName']")?.TextContent),
+                Clean(p.QuerySelector("[class$='__planCheckinout']")?.TextContent) is { Length: > 0 } ci ? ci : null,
+                ParseIntOrNull(digits),
+                $"{reserveBase}&plan_id={planId}"));
+        }
+        return plans;
+    }
+
     /// <summary>ホテルの販売中プランと、プランごとの部屋タイプ一覧。</summary>
     public async Task<IReadOnlyList<(int PlanId, string PlanName, IReadOnlyList<(int TypeId, string TypeName)> RoomTypes)>>
         GetPlanMasterAsync(int econHotelId, int adults, CancellationToken ct)
@@ -214,7 +323,12 @@ public sealed partial class ApaClient(IHttpClientFactory httpClientFactory, ILog
         await Throttle.WaitAsync(ct);
         try
         {
-            using var res = await Http.SendAsync(req, ct);
+            var http = Http;
+            var requestHost = (req.RequestUri!.IsAbsoluteUri ? req.RequestUri : new Uri(http.BaseAddress!, req.RequestUri)).Host;
+            using var res = await http.SendAsync(req, ct);
+            // 混雑時は Queue-it の待合室（別ホスト）に転送される。そのページを読むと「部屋が 0 件」=満室と誤認するのでエラーにする
+            if (res.RequestMessage?.RequestUri is { } finalUri && finalUri.Host != requestHost)
+                throw new McpException($"アパホテルのサイトが混雑しており、待合室（{finalUri.Host}）に転送されました。時間をおいて再試行するか、公式サイトで確認してください。");
             if (res.StatusCode == HttpStatusCode.Forbidden)
                 throw new McpException("アパホテルのサイトにアクセスを拒否されました (403)。時間をおいて再試行してください。");
             if (!res.IsSuccessStatusCode)

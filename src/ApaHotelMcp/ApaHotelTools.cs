@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using ModelContextProtocol;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -7,7 +8,7 @@ using ModelContextProtocol.Server;
 namespace ApaHotelMcp;
 
 [McpServerToolType]
-public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogger<ApaHotelTools> logger)
+public sealed partial class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogger<ApaHotelTools> logger)
 {
     private static readonly TimeZoneInfo Jst = TimeZoneInfo.FindSystemTimeZoneById("Asia/Tokyo");
 
@@ -53,6 +54,9 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
         既定では素泊まりプランのうち最安の部屋 1 件を返す。満室の部屋タイプは返らない。
         結果を利用者に示すときは reserve_url（日程・泊数・人数・部屋を指定済みの予約画面）と
         calendar_url（公式サイトの料金カレンダー）をリンクとして添えること。
+        部屋タイプ名の付け方はホテルごとに異なり、名前から広さやベッドを推測してはいけない。
+        1 室 2 名以上のときは、2 名で 1 台のベッドを共有する狭い部屋が最安になることが多い。
+        利用者に勧める前に get_room_types でベッド数・ベッド幅・広さなど部屋の条件を確認すること。
         """)]
     public async Task<object> GetHotelPrices(
         [Description("hotel_id（search_hotels の結果）またはホテル名の一部")] string hotel,
@@ -80,11 +84,93 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
         };
     }
 
+    [McpServerTool(Name = "get_room_types", ReadOnly = true, Idempotent = true)]
+    [Description("""
+        1 軒のアパホテルについて、指定日程・人数で予約できる部屋タイプの一覧を、ベッド数・ベッド幅・広さ・定員・
+        設備や眺望・選べるプランと料金（税込・1 室・全泊の合計）つきで返す。公式サイトの部屋タイプページと同じ内容。
+        満室や販売期間外の部屋タイプは含まれず、ホテルの全客室の一覧ではない。人数を変えると別の部屋タイプが返ることがある。
+        部屋タイプ名の付け方はホテルごとに異なり、名前から広さやベッドを推測してはいけない。
+        既定では部屋ごとに最安のプランだけを返す。特定の部屋のプラン一覧は room_type_id を指定して取得する。
+        結果を利用者に示すときは reserve_url（予約画面）をリンクとして添えること。
+        """)]
+    public async Task<object> GetRoomTypes(
+        [Description("hotel_id（search_hotels の結果）またはホテル名の一部")] string hotel,
+        [Description("チェックイン日 (YYYY-MM-DD)")] string checkin,
+        [Description("泊数 (1-14, 30)")] int nights = 1,
+        [Description("1 室あたりの大人の人数 (1-6)")] int adults = 1,
+        [Description("指定するとその部屋タイプだけを、選べるプランの一覧つきで返す（room_type_id は省略時の結果を参照）")] int? room_type_id = null,
+        [Description("true なら全部屋タイプについてプランの一覧を含める（出力が長くなる）")] bool include_plans = false,
+        CancellationToken ct = default)
+    {
+        var stay = ValidateStay(checkin, nights, adults, 1);
+        var h = await catalog.ResolveAsync(hotel, ct);
+        var econ = await catalog.GetEconHotelIdAsync(h, ct);
+        var all = await client.GetRoomTypesAsync(h, econ, stay.CheckIn, stay.Nights, stay.Adults, ct);
+
+        var offers = all;
+        if (room_type_id is { } rid)
+        {
+            offers = all.Where(o => o.Spec.RoomTypeId == rid).ToList();
+            if (offers.Count == 0)
+                throw new McpException($"room_type_id={rid} はこの日程・人数では予約できません（満室・販売期間外、または人数違いの部屋タイプ）。予約できる部屋タイプ: " +
+                    string.Join(", ", all.Select(o => $"{o.Spec.RoomTypeId}={o.Spec.Name}")));
+        }
+        var withPlans = include_plans || room_type_id is not null;
+
+        return new
+        {
+            hotel = ToSummary(h),
+            stay = new
+            {
+                checkin = stay.CheckIn.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                checkout = stay.CheckIn.AddDays(stay.Nights).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                nights = stay.Nights,
+                adults_per_room = stay.Adults,
+            },
+            roomtype_url = $"{h.Url.TrimEnd('/')}/roomtype/",
+            note = offers.Count == 0
+                ? "指定条件で予約可能な部屋がありません（満室または販売期間外）。"
+                : "料金は 1 室・全泊の合計（税込、会員割引なし）。満室・販売期間外の部屋タイプは含まれない。",
+            room_types = offers.Select(o =>
+            {
+                // 同額ならサイトの表示順（基本プランが先頭）を優先する
+                var cheapest = o.Plans.Where(p => p.TotalPrice is not null).MinBy(p => p.TotalPrice);
+                return new
+                {
+                    room_type_id = o.Spec.RoomTypeId,
+                    room_type = o.Spec.Name,
+                    bed_count = o.Spec.BedCount,
+                    bed_width = o.Spec.BedWidth,
+                    room_size = o.Spec.Size,
+                    capacity = o.Spec.Capacity,
+                    room_note = RoomNote(o.Spec.Name, o.Spec, stay.Adults),
+                    features = o.Features,
+                    plan_count = o.Plans.Count,
+                    cheapest = cheapest is null ? null : ToRoomPlan(cheapest),
+                    plans = withPlans ? o.Plans.Select(ToRoomPlan) : null,
+                };
+            }),
+        };
+    }
+
+    private static object ToRoomPlan(RoomPlanOffer p) => new
+    {
+        plan_id = p.PlanId,
+        plan_name = p.PlanName,
+        check_in = p.CheckIn,
+        total_price = p.TotalPrice,
+        reserve_url = p.ReserveUrl,
+    };
+
     [McpServerTool(Name = "search_vacancies", ReadOnly = true, Idempotent = true)]
     [Description("""
         エリア・都道府県・キーワードで絞り込んだ複数のアパホテルについて、指定日程の空室と最安料金を調べ、安い順に返す。
         既定では素泊まりプランの最安部屋で比較する。1 軒ごとに公式サイトへ問い合わせるため、対象ホテル数は max_hotels までに絞ること。
         結果を利用者に示すときは各ホテルの reserve_url（予約画面）と calendar_url（料金カレンダー）をリンクとして添えること。
+        部屋タイプ名の付け方はホテルごとに異なり、名前から広さやベッドを推測してはいけない。
+        1 室 2 名以上のときは、2 名で 1 台のベッドを共有する狭い部屋が最安になることが多く、
+        ホテル間の比較が同じ条件の部屋どうしとは限らない。
+        利用者に勧める前に、候補のホテルについて get_room_types でベッド数・ベッド幅・広さなど部屋の条件を確認すること。
         """)]
     public async Task<object> SearchVacancies(
         [Description("チェックイン日 (YYYY-MM-DD)")] string checkin,
@@ -287,4 +373,32 @@ public sealed class ApaHotelTools(HotelCatalog catalog, ApaClient client, ILogge
         calendar_url = CalendarUrl(h, p.PlanId),
         calendar_note = "料金カレンダーは 1 名・当月・1 泊の表示で開く。泊数・人数・月はページ上で変更する。",
     };
+
+    /// <summary>
+    /// 部屋タイプ名の付け方（ダブル・スタンダード・スーペリア・コージー等）はホテルごとにばらばらで、
+    /// 名前から広さやベッドは判断できない。サイトから取った仕様だけを根拠に注記する。
+    /// 例外はコネクトルームで、サイト上は 1 部屋のように表示されるが、実際は隣り合う客室をつないだもの。
+    /// 広さとベッド数は合計のことも 1 部屋分のこともあるので（上越妙高はツイン 2 室だがベッド 2 台と表示される）、
+    /// 表示の台数が人数より少なくても、ベッドを共有するとは断定しない。
+    /// </summary>
+    internal static string? RoomNote(string roomTypeName, RoomSpec spec, int adults)
+    {
+        if (ConnectingRoomRegex().IsMatch(roomTypeName))
+        {
+            const string connecting = "隣り合う客室をつないだコネクトルーム。サイトに表示される広さ・ベッド数は、合計のことも 1 部屋分のこともある。";
+            return spec.BedCount is { } shown && shown < adults
+                ? $"{connecting}表示のベッド数は {shown} 台で {adults} 名より少ないため、ベッドを共有するかどうかを公式サイトで確認すること。"
+                : $"{connecting}部屋の構成は公式サイトで確認すること。";
+        }
+        if (spec.BedCount is not { } beds)
+            return adults >= 2 ? "サイトにベッド数の記載がない。部屋タイプ名から推測せず、公式サイトで確認すること。" : null;
+        if (beds >= adults) return null;
+
+        var details = string.Join("、", new[] { spec.BedWidth, spec.Size }.Where(x => x is not null));
+        return $"{adults} 名でベッド {beds} 台を共有する{(details.Length > 0 ? $"（{details}）" : "")}。";
+    }
+
+    // 「コネクト可能」は、つなげて使える通常の客室（2 室分の予約が必要）なので除く
+    [GeneratedRegex("コネクト(?!可能)|コネクティング")]
+    private static partial Regex ConnectingRoomRegex();
 }

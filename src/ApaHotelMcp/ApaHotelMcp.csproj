@@ -19,4 +19,8 @@
     <PackageReference Include="ModelContextProtocol" Version="2.5.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="ApaHotelMcp.Tests" />
+  </ItemGroup>
+
 </Project>
