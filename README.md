@@ -22,15 +22,29 @@
 | `search_vacancies` | エリアなどで絞った複数のホテルについて、空室と最安料金を安い順に返す |
 | `get_price_calendar` | 1 軒について、1 か月分の日別料金と空室数を返す |
 
+## ローカル開発
+
+リポジトリのルートで実行する。
+
+```sh
+mise trust  # 初回のみ、mise.toml の内容を確認してから実行
+mise install
+mise run dev
+```
+
+起動時に Debug ビルドを行い、標準入力で MCP リクエストを待ち受ける。ビルド出力とログは標準エラーに送る。コードを変更したら Ctrl+C で終了して再起動する。
+
+MCP クライアントから開発版を起動する場合は、コマンドに `mise`、引数に `["-C", "/absolute/path/to/apahotel-mcp", "run", "dev"]` を指定する。パスは手元のリポジトリに合わせる。
+
 ## ビルド
 
 ```sh
-mise install          # .NET SDK 10
+mise install          # .NET SDK 10 LTS
+mise run audit        # ロックファイルを検証し、直接・推移依存の既知の脆弱性をチェック
 mise run publish      # ./dist/apahotel-mcp（自己完結型の単一バイナリ）を作る
 ```
 
 `dist/apahotel-mcp` は .NET ランタイムがなくても起動するので、MCP クライアントにはこのバイナリを登録する。
-mise で入れた dotnet は `DOTNET_ROOT` を設定しないため、`bin/` 配下の apphost を直接指定すると起動しない。
 
 ## 登録
 

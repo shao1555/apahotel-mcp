@@ -1,5 +1,5 @@
 [tools]
-dotnet = "10.0.402"
+dotnet = "10.0.405"
 
 [tasks.build]
 run = "dotnet build src/ApaHotelMcp -c Release"
@@ -10,4 +10,20 @@ run = "dotnet run --project src/ApaHotelMcp -c Release --no-launch-profile"
 
 [tasks.publish]
 description = "このマシン向けの自己完結型単一バイナリを ./dist に出力（.NET ランタイム不要）"
-run = "dotnet publish src/ApaHotelMcp -c Release --use-current-runtime --self-contained -p:PublishSingleFile=true -o dist"
+run = "dotnet publish src/ApaHotelMcp -c Release --use-current-runtime --self-contained -p:PublishSingleFile=true -p:NuGetLockFilePath=obj/publish.lock.json -o dist"
+
+[env]
+DOTNET_NOLOGO = "1"
+
+[tasks.dev]
+description = "Debug ビルドで MCP サーバーを stdio 起動"
+run = """
+dotnet build src/ApaHotelMcp -c Debug >&2
+exec dotnet run --project src/ApaHotelMcp -c Debug --no-build --no-launch-profile
+"""
+
+[tasks.audit]
+description = "ロックファイルを検証し、推移依存を含む NuGet の既知の脆弱性をチェック"
+run = """
+dotnet restore src/ApaHotelMcp --locked-mode --force --no-http-cache -warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905
+"""
